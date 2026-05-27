@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ShaderMap Sandbox 🎧🎨</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Courier New', Courier, monospace; }
+        body, html { width: 100%; height: 100%; background: #08080c; color: #fff; overflow: hidden; display: flex; }
+        
+        /* Layout */
+        #sidebar { width: 360px; background: #0f0f15; border-right: 1px solid #222230; display: flex; flex-direction: column; z-index: 10; box-shadow: 5px 0 25px rgba(0,0,0,0.5); }
+        #canvas-container { flex: 1; height: 100%; position: relative; background: #000; }
+        
+        /* UI Elements */
+        .p-20 { padding: 20px; }
+        h1 { font-size: 1.4rem; color: #06b6d4; text-shadow: 0 0 10px rgba(6, 182, 212, 0.3); margin-bottom: 5px; }
+        .subtitle { font-size: 0.75rem; color: #64748b; margin-bottom: 20px; }
+        
+        /* Dropzone */
+        #dropzone { border: 2px dashed #06b6d4; background: #14141f; padding: 20px; border-radius: 8px; text-align: center; cursor: pointer; transition: all 0.2s; margin-bottom: 20px; }
+        #dropzone:hover { background: rgba(6, 182, 212, 0.08); border-color: #22d3ee; }
+        #dropzone h2 { font-size: 0.95rem; color: #f1f5f9; margin-bottom: 5px; }
+        #dropzone p { font-size: 0.75rem; color: #475569; }
+
+        /* Code Editor */
+        .section-title { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; color: #94a3b8; margin-bottom: 8px; font-weight: bold; }
+        #editor-wrapper { flex: 1; display: flex; flex-direction: column; position: relative; border-top: 1px solid #222230; }
+        textarea { flex: 1; background: #0b0b10; color: #38bdf8; border: none; resize: none; padding: 15px; font-size: 13px; line-height: 1.5; outline: none; tab-size: 4; }
+        
+        /* Error Display */
+        #error-log { position: absolute; bottom: 0; left: 0; right: 0; background: rgba(239, 68, 68, 0.95); color: white; padding: 12px; font-size: 11px; max-height: 120px; overflow-y: auto; display: none; z-index: 20; }
+        
+        /* Info HUD */
+        #hud { position: absolute; top: 20px; right: 20px; z-index: 5; pointer-events: none; text-align: right; }
+        #hud p { font-size: 0.75rem; color: #64748b; margin-top: 4px; }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+    <div id="sidebar">
+        <div class="p-20">
+            <h1>ShaderMap 🧪</h1>
+            <div class="subtitle">Live GLSL Audio Terrain Sandbox</div>
+            
+            <div id="dropzone">
+                <h2>🎵 Drop an MP3 Here</h2>
+                <p>or click to load music tracks</p>
+                <input type="file" id="file-input" accept="audio/*" style="display: none;">
+            </div>
+            
+            <div class="section-title">🕹️ Uniforms Available</div>
+            <div style="font-size: 0.75rem; color: #94a3b8; line-height: 1.6; margin-bottom: 10px;">
+                • <code style="color: #f43f5e;">vHeight</code> (varying float - normal height)<br>
+                • <code style="color: #10b981;">u_time</code> (float system clock)<br>
+                • <code style="color: #38bdf8;">u_audio</code> (float intense current master volume)
+            </div>
+        </div>
+        
+        <div id="editor-wrapper">
+            <div class="p-20" style="padding-bottom: 5px; padding-top: 10px;"><div class="section-title">🎨 Fragment Shader</div></div>
+            <textarea id="code-editor" spellcheck="false"></textarea>
+            <div id="error-log"></div>
+        </div>
+    </div>
+
+    <div id="canvas-container">
+        <div id="hud">
+            <p>🖱️ Left Click + Drag = Rotate Orbit</p>
+            <p>⌨️ Edit code live to morph colors and logic</p>
+        </div>
+    </div>
+
+    <script>
+        // --- 🧪 Default Custom GLSL Template ---
+        const defaultShaderCode = `uniform float u_time;
+uniform float u_audio;
+varying float vHeight;
+
+void main() {
+    // Normalize height factor to blend gradients smoothly
+    float norm = clamp(vHeight / 25.0, 0.0, 1.0);
+    
+    // Dynamic tri-color mix cycling over time and pulsing with the bass!
+    vec3 valley = vec3(0.05, 0.02, 0.15) + 0.05 * sin(u_time);
+    vec3 midRange = vec3(0.3, 0.05, 0.6) * (1.0 + u_audio * 0.5);
+    vec3 peak = vec3(0.0, 0.9, 0.8) + vec3(0.9, 0.0, 0.4) * sin(u_time * 2.0);
+    
+    vec3 finalColor = mix(valley, midRange, norm);
+    finalColor = mix(finalColor, peak, pow(norm, 2.0));
+    
+    // Inject a pulsing wire neon scanline overlay effect
+    finalColor += vec3(0.1, 0.4, 0.8) * step(0.96, fract(vHeight * 0.4 - u_time * 1.5)) * 0.3;
+
+    gl_FragColor = vec4(finalColor, 1.0);
+}`;
+
+        // --- 🪐 3D Setup Architecture ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x08080c, 0.005);
+
+        const camera = new THREE.PerspectiveCamera(60, container.clientWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 50, 85);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(container.clientWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        container.appendChild(renderer.domElement);
+
+        const controls = new THREE.OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.maxPolarAngle = Math.PI / 2 - 0.05;
+
+        // --- 🏔️ Terrain Map Geometry Creation ---
+        const mapSize = 120;
+        const segments = 64; 
+        const geometry = new THREE.PlaneGeometry(mapSize, mapSize, segments, segments);
+        geometry.rotateX(-Math.PI / 2); // Flatten map down
+
+        // Universal Uniform State System
+        const shaderUniforms = {
+            u_time: { value: 0 },
+            u_audio: { value: 0 }
+        };
+
+        let customMaterial;
+        const editor = document.getElementById('code-editor');
+        const errorLog = document.getElementById('error-log');
+        editor.value = defaultShaderCode.trim();
+
+        // High-performance dynamic material update system
+        function compileShaderMaterial(fragmentBody) {
+            errorLog.style.display = 'none';
+
+            const newMaterial = new THREE.ShaderMaterial({
+                uniforms: shaderUniforms,
+                vertexShader: `
+                    varying float vHeight;
+                    void main() {
+                        vHeight = position.z; // Capture clean height profile values
+                        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                    }
+                `,
+                fragmentShader: fragmentBody,
+                flatShading: true,
+                wireframe: false
+            });
+
+            // Trigger a dummy compilation check through renderer to capture syntax errors gracefully
+            const dummyMesh = new THREE.Mesh(new THREE.PlaneGeometry(), newMaterial);
+            renderer.compile(dummyMesh, camera);
+            
+            // Check if compilation threw program errors
+            const programs = renderer.properties.get(newMaterial).program;
+            if (programs && !programs.id) {
+                // If rendering breaks/fails compilation, display standard error overlay
+                errorLog.innerText = "❌ GLSL Shader Syntax Error! Check variables.";
+                errorLog.style.display = 'block';
+                return;
+            }
+
+            if (customMaterial) customMaterial.dispose();
+            customMaterial = newMaterial;
+            if (terrainMesh) terrainMesh.material = customMaterial;
+        }
+
+        let terrainMesh = new THREE.Mesh(geometry, null);
+        scene.add(terrainMesh);
+        compileShaderMaterial(editor.value); // Initial kick-off compile
+
+        // Wireframe matrix lines
+        const wireMaterial = new THREE.MeshBasicMaterial({ color: 0x1e293b, wireframe: true, transparent: true, opacity: 0.25 });
+        const wireMesh = new THREE.Mesh(geometry, wireMaterial);
+        wireMesh.position.y = 0.02;
+        scene.add(wireMesh);
+
+        // --- 🎛️ Audio Stream Handling & Smooth Anti-Spike Fix ---
+        let audioCtx, analyser, dataArray, source;
+        const fftSize = 512;
+        
+        const gridRows = segments + 1;
+        const gridCols = segments + 1;
+        let terrainHistory = Array(gridRows).fill(null).map(() => Array(gridCols).fill(0));
+
+        function setupAudio(audioElement) {
+            if (audioCtx) audioCtx.close();
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            analyser = audioCtx.createAnalyser();
+            analyser.fftSize = fftSize;
+            
+            dataArray = new Uint8Array(analyser.frequencyBinCount);
+            source = audioCtx.createMediaElementSource(audioElement);
+            source.connect(analyser);
+            analyser.connect(audioCtx.destination);
+        }
+
+        const dropzone = document.getElementById('dropzone');
+        const fileInput = document.getElementById('file-input');
+        let audio = new Audio();
+        audio.loop = true;
+
+        dropzone.addEventListener('click', () => fileInput.click());
+        dropzone.addEventListener('dragover', (e) => e.preventDefault());
+        dropzone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            if (e.dataTransfer.files.length > 0) handleFile(e.dataTransfer.files[0]);
+        });
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) handleFile(e.target.files[0]);
+        });
+
+        function handleFile(file) {
+            audio.src = URL.createObjectURL(file);
+            setupAudio(audio);
+            audio.play();
+            dropzone.innerHTML = "⚡ <b>Playing:</b> " + file.name.substring(0, 20) + "...";
+            dropzone.style.borderColor = "#10b981";
+        }
+
+        // Live compile listeners
+        editor.addEventListener('input', () => compileShaderMaterial(editor.value));
+        editor.addEventListener('keydown', (e) => {
+            if (e.key === 'Tab') {
+                e.preventDefault();
+                const start = this.selectionStart;
+                this.value = this.value.substring(0, start) + "    " + this.value.substring(this.selectionEnd);
+                this.selectionStart = this.selectionEnd = start + 4;
+                compileShaderMaterial(this.value);
+            }
+        });
+
+        // --- 🔄 Engine Core Loop ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            const elapsed = clock.getElapsedTime();
+            shaderUniforms.u_time.value = elapsed;
+
+            if (analyser) {
+                analyser.getByteFrequencyData(dataArray);
+
+                // Calculate RMS master volume level for shader pulse injection
+                let sum = 0;
+                for(let i=0; i<dataArray.length; i++) sum += dataArray[i];
+                shaderUniforms.u_audio.value = (sum / dataArray.length) / 255.0;
+
+                // Move rows back along history pipeline
+                for (let i = gridRows - 1; i > 0; i--) {
+                    terrainHistory[i] = [...terrainHistory[i - 1]];
+                }
+
+                // --- 🛡️ THE PERMANENT ANTI-SPIKE MAP REFACTOR ---
+                const currentRow = terrainHistory[0];
+                for (let j = 0; j < gridCols; j++) {
+                    let pct = j / (gridCols - 1);
+                    
+                    // We distribute frequencies smoothly across a custom bell-like distribution curve
+                    // Sub-bass sits balanced along the outer wings, clean mids sit beautifully across the floor
+                    let binIndex = Math.floor(Math.sin(pct * Math.PI) * (dataArray.length - 1) * 0.75);
+                    let rawVal = dataArray[binIndex] || 0;
+
+                    // Smooth out scaling factor mathematically to stop random noise from throwing giant spikes
+                    let targetHeight = Math.pow(rawVal / 255.0, 1.8) * 24.0;
+
+                    // Apply a Gaussian-bell smoothing dampener across the absolute center to kill the spine-wall artifact completely
+                    let centerSmoothFactor = Math.sin(pct * Math.PI);
+                    currentRow[j] = targetHeight * (0.3 + centerSmoothFactor * 0.7);
+                }
+
+                // Stream calculated updates into geometry buffers
+                const positions = geometry.attributes.position.array;
+                let vertexIndex = 0;
+                for (let i = 0; i < gridRows; i++) {
+                    for (let j = 0; j < gridCols; j++) {
+                        positions[vertexIndex * 3 + 1] = terrainHistory[i][j];
+                        vertexIndex++;
+                    }
+                }
+                geometry.attributes.position.needsUpdate = true;
+                geometry.computeVertexNormals();
+            } else {
+                // Idle waves
+                const positions = geometry.attributes.position.array;
+                let vertexIndex = 0;
+                for (let i = 0; i < gridRows; i++) {
+                    for (let j = 0; j < gridCols; j++) {
+                        positions[vertexIndex * 3 + 1] = Math.sin(j * 0.15 + elapsed) * Math.cos(i * 0.15 + elapsed) * 1.2;
+                        vertexIndex++;
+                    }
+                }
+                geometry.attributes.position.needsUpdate = true;
+                geometry.computeVertexNormals();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = container.clientWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
